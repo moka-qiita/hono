@@ -288,4 +288,241 @@ describe('Body Limit Middleware', () => {
       expect(handler).not.toHaveBeenCalled()
     })
   })
+
+  describe('lazy Request construction', () => {
+    const createLazyRequest = (
+      path: string,
+      init: {
+        method?: string
+        headers?: Record<string, string>
+        body?: string | ReadableStream<Uint8Array> | null
+      } = {}
+    ) => {
+      const url = `http://localhost${path}`
+      const method = init.method ?? 'GET'
+      const headers = new Headers(init.headers)
+      const rawBody = init.body ?? null
+
+      let requestBuildCount = 0
+      let cachedRequest: Request | undefined
+
+      const getRequestCache = (): Request => {
+        if (!cachedRequest) {
+          requestBuildCount += 1
+          const reqInit: RequestInit & { duplex?: 'half' } = {
+            method,
+            headers,
+          }
+          if (method !== 'GET' && method !== 'HEAD' && rawBody !== null) {
+            reqInit.body = rawBody
+            reqInit.duplex = 'half'
+          }
+          cachedRequest = new Request(url, reqInit)
+        }
+        return cachedRequest
+      }
+
+      const readTextWithoutBuildingRequest = async (): Promise<string> => {
+        if (rawBody === null) {
+          return ''
+        }
+        if (typeof rawBody === 'string') {
+          return rawBody
+        }
+        return await new Response(rawBody).text()
+      }
+
+      const req = Object.create(Request.prototype) as Request
+      Object.defineProperties(req, {
+        url: { get: () => url },
+        method: { get: () => method },
+        headers: { get: () => headers },
+        body: {
+          get: () => getRequestCache().body,
+        },
+        text: {
+          value: () => readTextWithoutBuildingRequest(),
+        },
+        arrayBuffer: {
+          value: async () =>
+            new TextEncoder().encode(await readTextWithoutBuildingRequest()).buffer,
+        },
+      })
+
+      return {
+        req,
+        getRequestBuildCount: () => requestBuildCount,
+      }
+    }
+
+    const createStream = (chunks: string[]): ReadableStream<Uint8Array> =>
+      new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) {
+            controller.enqueue(new TextEncoder().encode(chunk))
+          }
+          controller.close()
+        },
+      })
+
+    beforeEach(() => {
+      app = new Hono()
+      app.use('*', bodyLimit({ maxSize: 14 }))
+      app.get('/get', (c) => c.text('get-ok'))
+      app.get('/head', (c) => c.text('head-ok'))
+      app.post('/no-read', (c) => c.text('no-read-ok'))
+      app.post('/read', async (c) => c.text(await c.req.text()))
+    })
+
+    describe('GET requests', () => {
+      it('should not build Request when Content-Length is absent', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/get', { method: 'GET' })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe('get-ok')
+        expect(getRequestBuildCount()).toBe(0)
+      })
+
+      it('should not build Request or reject when Content-Length exceeds maxSize', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/get', {
+          method: 'GET',
+          headers: { 'Content-Length': '9999' },
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe('get-ok')
+        expect(getRequestBuildCount()).toBe(0)
+      })
+
+      it('should not build Request when Transfer-Encoding is chunked', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/get', {
+          method: 'GET',
+          headers: { 'Transfer-Encoding': 'chunked' },
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe('get-ok')
+        expect(getRequestBuildCount()).toBe(0)
+      })
+    })
+
+    describe('HEAD requests', () => {
+      it('should not build Request when Content-Length is absent', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/head', { method: 'HEAD' })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(getRequestBuildCount()).toBe(0)
+      })
+
+      it('should not build Request or reject when Content-Length exceeds maxSize', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/head', {
+          method: 'HEAD',
+          headers: { 'Content-Length': '9999' },
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(getRequestBuildCount()).toBe(0)
+      })
+    })
+
+    describe('POST requests with Content-Length', () => {
+      it('should not build Request when within limit and handler does not read body', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/no-read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain',
+            'Content-Length': String(exampleText.length),
+          },
+          body: exampleText,
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe('no-read-ok')
+        expect(getRequestBuildCount()).toBe(0)
+      })
+
+      it('should not build Request when within limit and handler reads body', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain',
+            'Content-Length': String(exampleText.length),
+          },
+          body: exampleText,
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe(exampleText)
+        expect(getRequestBuildCount()).toBe(0)
+      })
+
+      it('should return 413 without building Request when Content-Length exceeds maxSize', async () => {
+        const { req, getRequestBuildCount } = createLazyRequest('/read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain',
+            'Content-Length': String(exampleText2.length),
+          },
+          body: exampleText2,
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(413)
+        expect(await res.text()).toBe('Payload Too Large')
+        expect(getRequestBuildCount()).toBe(0)
+      })
+    })
+
+    describe('POST requests with Transfer-Encoding: chunked', () => {
+      it('should return 200 and preserve body when within limit', async () => {
+        const res = await app.request('/read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain',
+            'Transfer-Encoding': 'chunked',
+          },
+          body: createStream(['hono ', 'is ', 'so hot']),
+          duplex: 'half',
+        } as RequestInit)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe(exampleText)
+      })
+
+      it('should return 413 when exceeding limit', async () => {
+        const { req } = createLazyRequest('/read', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain',
+            'Transfer-Encoding': 'chunked',
+          },
+          body: createStream(['hono is so hot', ' and cute']),
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(413)
+        expect(await res.text()).toBe('Payload Too Large')
+      })
+    })
+
+    describe('POST requests with empty body and no length headers', () => {
+      it('should return 200 when Content-Length and Transfer-Encoding are absent and body is null', async () => {
+        const { req } = createLazyRequest('/no-read', {
+          method: 'POST',
+          body: null,
+        })
+        const res = await app.fetch(req)
+
+        expect(res.status).toBe(200)
+        expect(await res.text()).toBe('no-read-ok')
+      })
+    })
+  })
 })

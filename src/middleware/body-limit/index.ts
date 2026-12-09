@@ -59,8 +59,7 @@ export const bodyLimit = (options: BodyLimitOptions): MiddlewareHandler => {
   const maxSize = options.maxSize
 
   return async function bodyLimit(c, next) {
-    if (!c.req.raw.body) {
-      // maybe GET or HEAD request
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') {
       return next()
     }
 
@@ -71,6 +70,10 @@ export const bodyLimit = (options: BodyLimitOptions): MiddlewareHandler => {
       // Only Content-Length present - we can trust it
       const contentLength = parseInt(c.req.raw.headers.get('content-length') || '0', 10)
       return contentLength > maxSize ? onError(c) : next()
+    }
+
+    if (!c.req.raw.body) {
+      return next()
     }
 
     // Transfer-Encoding present (chunked) or no length headers.
