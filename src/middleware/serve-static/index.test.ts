@@ -310,6 +310,137 @@ describe('Serve Static Middleware', () => {
     expect(await res.text()).toBe('Hello in static/hello.html.zst')
   })
 
+  it.each([
+    ['GZIP', 'gzip', '.gz'],
+    ['Br, Zstd', 'br', '.br'],
+  ])(
+    'Should handle case-insensitive Accept-Encoding - %s',
+    async (acceptEncoding, expectedEncoding, expectedExt) => {
+      const app = new Hono().use(
+        '*',
+        baseServeStatic({
+          getContent,
+          precompressed: true,
+        })
+      )
+
+      const res = await app.request('/static/hello.html', {
+        headers: { 'Accept-Encoding': acceptEncoding },
+      })
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBe(expectedEncoding)
+      expect(res.headers.get('Vary')).toBe('Accept-Encoding')
+      expect(await res.text()).toBe(`Hello in static/hello.html${expectedExt}`)
+    }
+  )
+
+  it.each(['*', '*;q=1'])(
+    'Should return a pre-compressed response for wildcard Accept-Encoding - %s',
+    async (acceptEncoding) => {
+      const app = new Hono().use(
+        '*',
+        baseServeStatic({
+          getContent,
+          precompressed: true,
+        })
+      )
+
+      const res = await app.request('/static/hello.html', {
+        headers: { 'Accept-Encoding': acceptEncoding },
+      })
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBe('br')
+      expect(res.headers.get('Vary')).toBe('Accept-Encoding')
+      expect(await res.text()).toBe('Hello in static/hello.html.br')
+    }
+  )
+
+  it('Should not return a pre-compressed response when wildcard has q=0', async () => {
+    const app = new Hono().use(
+      '*',
+      baseServeStatic({
+        getContent,
+        precompressed: true,
+      })
+    )
+
+    const res = await app.request('/static/hello.html', {
+      headers: { 'Accept-Encoding': '*;q=0' },
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Encoding')).toBeNull()
+    expect(res.headers.get('Vary')).toBeNull()
+    expect(await res.text()).toBe('Hello in static/hello.html')
+  })
+
+  it.each(['br;q=0, *;q=1', 'BR;q=0, *;q=1'])(
+    'Should respect explicit q=0 exclusion with wildcard Accept-Encoding - %s',
+    async (acceptEncoding) => {
+      const app = new Hono().use(
+        '*',
+        baseServeStatic({
+          getContent,
+          precompressed: true,
+        })
+      )
+
+      const res = await app.request('/static/hello.html', {
+        headers: { 'Accept-Encoding': acceptEncoding },
+      })
+
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Encoding')).toBe('zstd')
+      expect(res.headers.get('Vary')).toBe('Accept-Encoding')
+      expect(await res.text()).toBe('Hello in static/hello.html.zst')
+    }
+  )
+
+  it('Should fall back to uncompressed when all supported encodings are excluded with wildcard', async () => {
+    const app = new Hono().use(
+      '*',
+      baseServeStatic({
+        getContent,
+        precompressed: true,
+      })
+    )
+
+    const res = await app.request('/static/hello.html', {
+      headers: { 'Accept-Encoding': 'zstd;q=0, br;q=0, gzip;q=0, *;q=1' },
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Encoding')).toBeNull()
+    expect(res.headers.get('Vary')).toBeNull()
+    expect(await res.text()).toBe('Hello in static/hello.html')
+  })
+
+  it('Should fall back to next available pre-compressed encoding when preferred file is missing', async () => {
+    const app = new Hono().use(
+      '*',
+      baseServeStatic({
+        getContent: async (path) => {
+          if (path.endsWith('.br') || path.endsWith('.zst')) {
+            return null
+          }
+          return `Hello in ${path}`
+        },
+        precompressed: true,
+      })
+    )
+
+    const res = await app.request('/static/hello.html', {
+      headers: { 'Accept-Encoding': 'br;q=0, *;q=1' },
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Content-Encoding')).toBe('gzip')
+    expect(res.headers.get('Vary')).toBe('Accept-Encoding')
+    expect(await res.text()).toBe('Hello in static/hello.html.gz')
+  })
+
   it('Should not return a pre-compressed response - /static/not-found.txt', async () => {
     const app = new Hono().use(
       '*',

@@ -103,14 +103,28 @@ export const serveStatic = <E extends Env = Env>(
       c.header('Content-Type', mimeType || 'application/octet-stream')
 
       if (options.precompressed && (!mimeType || COMPRESSIBLE_CONTENT_TYPE_REGEX.test(mimeType))) {
-        const acceptEncodingSet = new Set(
-          parseAccept(c.req.header('Accept-Encoding') ?? '')
-            .filter((encoding) => encoding.q > 0)
-            .map((encoding) => encoding.type)
-        )
+        const acceptedEncodings = new Set<string>()
+        const rejectedEncodings = new Set<string>()
+        let acceptsWildcard = false
+
+        for (const encoding of parseAccept(c.req.header('Accept-Encoding') ?? '')) {
+          const type = encoding.type.toLowerCase()
+          if (type === '*') {
+            if (encoding.q > 0) {
+              acceptsWildcard = true
+            }
+          } else if (encoding.q > 0) {
+            acceptedEncodings.add(type)
+          } else {
+            rejectedEncodings.add(type)
+          }
+        }
 
         for (const encoding of ENCODINGS_ORDERED_KEYS) {
-          if (!acceptEncodingSet.has(encoding)) {
+          if (
+            !acceptedEncodings.has(encoding) &&
+            !(acceptsWildcard && !rejectedEncodings.has(encoding))
+          ) {
             continue
           }
           const compressedContent = (await getContent(path + ENCODINGS[encoding], c)) as Data | null
