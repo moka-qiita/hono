@@ -108,6 +108,27 @@ describe('parseAccept Comprehensive Tests', () => {
       expect(Object.getPrototypeOf(result[0].params)).toBeNull()
       expect(result[0].params['__proto__']).toBe('x')
     })
+
+    test('preserves an empty quoted parameter value', () => {
+      // RFC 9110: a quoted-string may be empty
+      expect(parseAccept('text/plain;level=""')).toEqual([
+        { type: 'text/plain', params: { level: '' }, q: 1 },
+      ])
+      expect(parseAccept('text/plain;level="";q=0.5')).toEqual([
+        { type: 'text/plain', params: { level: '', q: '0.5' }, q: 0.5 },
+      ])
+    })
+
+    test('ignores an unterminated quoted parameter value', () => {
+      expect(parseAccept('text/plain;foo="bar')).toEqual([
+        { type: 'text/plain', params: {}, q: 1 },
+      ])
+      // The unterminated quote swallows the rest of the header, so the
+      // following media type is not parsed as a separate accept value
+      expect(parseAccept('text/html;profile="unterminated, application/json')).toEqual([
+        { type: 'text/html', params: {}, q: 1 },
+      ])
+    })
   })
 
   describe('Media Type Edge Cases', () => {

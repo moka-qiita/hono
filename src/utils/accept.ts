@@ -102,6 +102,7 @@ const getNextParam = (
   }
 
   let inQuotes = false
+  let valueFromQuotes = false
   const paramStartIndex = i
   while (i < acceptHeader.length) {
     const char = acceptHeader.charCodeAt(i)
@@ -119,6 +120,7 @@ const getNextParam = (
           const skipResult = skipInvalidParam(acceptHeader, nextIndex)
           return [skipResult[0], key, undefined, skipResult[1]]
         }
+        valueFromQuotes = true
         value = acceptHeader.slice(paramStartIndex + 1, i)
         if (value.includes('\\')) {
           value = value.replace(/\\(.)/g, '$1')
@@ -148,10 +150,17 @@ const getNextParam = (
     }
     i++
   }
+  if (inQuotes && value === undefined) {
+    // Unterminated quoted-string => the parameter value is invalid
+    return [i, key, undefined, false]
+  }
+  const resultValue =
+    value ?? acceptHeader.slice(paramStartIndex, ignoreTrailingWhitespace(acceptHeader, i))
   return [
     i,
     key,
-    value ?? acceptHeader.slice(paramStartIndex, ignoreTrailingWhitespace(acceptHeader, i)),
+    // An empty quoted-string is a valid value, an empty unquoted one is not
+    resultValue === '' && !valueFromQuotes ? undefined : resultValue,
     hasNext,
   ]
 }
@@ -197,7 +206,7 @@ const getNextAcceptValue = (
   let hasNext: boolean
   while (i < acceptHeader.length) {
     ;[i, param, value, hasNext] = getNextParam(acceptHeader, i)
-    if (param && value) {
+    if (param && value !== undefined) {
       accept.params[param] = value
     }
     if (!hasNext) {
