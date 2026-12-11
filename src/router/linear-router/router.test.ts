@@ -42,6 +42,14 @@ describe('LinearRouter', () => {
     })
   })
 
+  describe('Optional regex parameter followed by a segment', () => {
+    it.each(['/123/x', '/x'])('Should not match %s and should not throw', (path) => {
+      const router = new LinearRouter<string>()
+      router.add('GET', '/:id{[0-9]+}?/x', 'handler')
+      expect(router.match('GET', path)[0]).toEqual([])
+    })
+  })
+
   describe('Trailing wildcard after parameters', () => {
     it.each([
       ['/:tenant/*', '/acme', { tenant: 'acme' }],
@@ -120,6 +128,35 @@ describe('LinearRouter', () => {
     )
   })
 
+  describe('Lazy quantifier in a regex parameter', () => {
+    it.each([
+      ['/:x{[0-9]+?}', '/123', { x: '123' }],
+      ['/:x{[0-9]+?}/:y', '/123/abc', { x: '123', y: 'abc' }],
+    ])('Should match %s against %s', (route, path, params) => {
+      const router = new LinearRouter<string>()
+      router.add('GET', route, 'handler')
+      expect(router.match('GET', path)[0]).toEqual([['handler', params]])
+    })
+  })
+
+  describe('Zero-length match of a regex parameter', () => {
+    it.each([
+      ['/:x{a?}', '/', { x: '' }],
+      ['/:x{a?}', '/a', { x: 'a' }],
+      ['/:x{b?}/foo', '//foo', { x: '' }],
+    ])('Should match %s against %s', (route, path, params) => {
+      const router = new LinearRouter<string>()
+      router.add('GET', route, 'handler')
+      expect(router.match('GET', path)[0]).toEqual([['handler', params]])
+    })
+
+    it('Should not match a plain parameter against an empty segment', () => {
+      const router = new LinearRouter<string>()
+      router.add('GET', '/:x', 'handler')
+      expect(router.match('GET', '/')[0]).toEqual([])
+    })
+  })
+
   describe('Skip part', () => {
     const router = new LinearRouter<string>()
 
@@ -131,5 +168,24 @@ describe('LinearRouter', () => {
       const [res] = router.match('GET', '/products/list')
       expect(res.length).toBe(0)
     })
+  })
+})
+
+describe('A literal suffix after a regex parameter', () => {
+  it.each(['/:id{[0-9]+}.json', '/files/:id{[0-9]+}.json/raw', '/:id{[0-9]+}.json/*'])(
+    'Should reject %s',
+    (route) => {
+      const router = new LinearRouter<string>()
+      expect(() => router.add('GET', route, 'handler')).toThrowError(UnsupportedPathError)
+      expect(router.match('GET', '/123')[0]).toEqual([])
+      expect(router.match('GET', '/123.json')[0]).toEqual([])
+    }
+  )
+})
+
+describe('UnsupportedPathError message', () => {
+  it.each(['/:tenant*', '/:id{[0-9]+}.json'])('Should be the route %s', (route) => {
+    const router = new LinearRouter<string>()
+    expect(() => router.add('GET', route, 'handler')).toThrowError(new UnsupportedPathError(route))
   })
 })

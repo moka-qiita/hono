@@ -19,14 +19,22 @@ export class LinearRouter<T> implements Router<T> {
       path.includes(':') &&
       (!path.endsWith('/*') || starIndex !== path.length - 1)
     ) {
-      throw new UnsupportedPathError()
+      throw new UnsupportedPathError(path)
     }
     for (
       let i = 0, paths = checkOptionalParameter(path) || [path], len = paths.length;
       i < len;
       i++
     ) {
-      this.#routes.push([method, paths[i], handler])
+      const p = paths[i]
+      if (p.includes(':')) {
+        // Text that belongs to no part, such as `.json` in `/:id{[0-9]+}.json`, would be ignored in match().
+        const target = p.endsWith('/*') ? p.slice(0, -2) : p
+        if ((target.match(splitPathRe) || []).join('') !== target) {
+          throw new UnsupportedPathError(path)
+        }
+      }
+      this.#routes.push([method, p, handler])
     }
   }
 
@@ -113,11 +121,13 @@ export class LinearRouter<T> implements Router<T> {
                 const openBracePos = name.indexOf('{')
                 const next = parts[j + 1]
                 const lookahead =
-                  next && next[1] !== ':' && next[1] !== '*'
+                  next && next !== '?' && next[1] !== ':' && next[1] !== '*'
                     ? `(?=${next})`
                     : hasStar
                       ? '(?=/|$)'
-                      : ''
+                      : next
+                        ? '(?=/)'
+                        : '$'
                 const pattern = `(?:${name.slice(openBracePos + 1, -1)})${lookahead}`
                 const restPath = path.slice(pos + 1)
                 const regexp = new RegExp(pattern, 'd')
@@ -129,7 +139,7 @@ export class LinearRouter<T> implements Router<T> {
                     match = regexp.exec(restPath.slice(0, slashPos)) as RegExpMatchArrayWithIndices
                   }
                 }
-                if (!match || match.indices[0][0] !== 0 || match.indices[0][1] === 0) {
+                if (!match || match.indices[0][0] !== 0) {
                   continue ROUTES_LOOP
                 }
                 name = name.slice(0, openBracePos)
