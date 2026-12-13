@@ -98,27 +98,47 @@ export const cors = (options?: CORSOptions): MiddlewareHandler => {
   })(opts.allowMethods)
 
   return async function cors(c, next) {
-    function set(key: string, value: string) {
-      c.res.headers.set(key, value)
+    function set(key: string, value: string, append?: boolean) {
+      try {
+        if (append) {
+          c.res.headers.append(key, value)
+        } else {
+          c.res.headers.set(key, value)
+        }
+      } catch {
+        c.res = new Response(c.res.body, c.res)
+        if (append) {
+          c.res.headers.append(key, value)
+        } else {
+          c.res.headers.set(key, value)
+        }
+      }
     }
 
     const allowOrigin = await findAllowOrigin(c.req.header('origin') || '', c)
-    if (allowOrigin) {
-      set('Access-Control-Allow-Origin', allowOrigin)
-    }
 
-    if (opts.credentials) {
-      set('Access-Control-Allow-Credentials', 'true')
-    }
+    function applyCorsHeaders() {
+      if (allowOrigin) {
+        set('Access-Control-Allow-Origin', allowOrigin)
+      }
 
-    if (exposeHeadersStr) {
-      set('Access-Control-Expose-Headers', exposeHeadersStr)
+      if (opts.credentials) {
+        set('Access-Control-Allow-Credentials', 'true')
+      }
+
+      if (exposeHeadersStr) {
+        set('Access-Control-Expose-Headers', exposeHeadersStr)
+      }
+
+      // Suppose the server sends a response with an Access-Control-Allow-Origin value with an explicit origin (rather than the "*" wildcard).
+      // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Origin
+      if (opts.origin !== '*') {
+        set('Vary', 'Origin', true)
+      }
     }
 
     if (c.req.method === 'OPTIONS') {
-      if (opts.origin !== '*') {
-        c.res.headers.append('Vary', 'Origin')
-      }
+      applyCorsHeaders()
 
       if (opts.maxAge != null) {
         set('Access-Control-Max-Age', opts.maxAge.toString())
@@ -141,7 +161,7 @@ export const cors = (options?: CORSOptions): MiddlewareHandler => {
       }
       if (headersStr) {
         set('Access-Control-Allow-Headers', headersStr)
-        c.res.headers.append('Vary', 'Access-Control-Request-Headers')
+        set('Vary', 'Access-Control-Request-Headers', true)
       }
 
       c.res.headers.delete('Content-Length')
@@ -154,11 +174,6 @@ export const cors = (options?: CORSOptions): MiddlewareHandler => {
       })
     }
     await next()
-
-    // Suppose the server sends a response with an Access-Control-Allow-Origin value with an explicit origin (rather than the "*" wildcard).
-    // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Origin
-    if (opts.origin !== '*') {
-      c.header('Vary', 'Origin', { append: true })
-    }
+    applyCorsHeaders()
   }
 }

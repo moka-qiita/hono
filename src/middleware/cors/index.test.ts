@@ -1,4 +1,5 @@
 import { Hono } from '../../hono'
+import { HTTPException } from '../../http-exception'
 import { cors } from '../../middleware/cors'
 
 describe('CORS by Middleware', () => {
@@ -528,5 +529,181 @@ describe('CORS by Middleware', () => {
       'GET',
       'POST',
     ])
+  })
+
+  it('Does not eagerly instantiate or re-clone Response for c.text(), c.json(), and new Response()', async () => {
+    const OrigResponse = globalThis.Response
+    let count = 0
+
+    class CountingResponse extends OrigResponse {
+      constructor(body?: BodyInit | null, init?: ResponseInit) {
+        super(body, init)
+        count++
+      }
+    }
+    Object.setPrototypeOf(CountingResponse, OrigResponse)
+
+    const testApp = new Hono()
+    testApp.use('/default/*', cors())
+    testApp.use(
+      '/explicit/*',
+      cors({
+        origin: 'http://example.com',
+        credentials: true,
+        exposeHeaders: ['X-Custom'],
+      })
+    )
+    testApp.get('/default/text', (c) => c.text('ok'))
+    testApp.get('/default/json', (c) => c.json({ ok: true }))
+    testApp.get('/default/raw', () => new Response('raw'))
+    testApp.get('/explicit/text', (c) => c.text('ok'))
+    testApp.get('/explicit/json', (c) => c.json({ ok: true }))
+
+    globalThis.Response = CountingResponse as unknown as typeof Response
+    try {
+      count = 0
+      const res1 = await testApp.request('http://localhost/default/text')
+      expect(count).toBe(1)
+      expect(res1.headers.get('Access-Control-Allow-Origin')).toBe('*')
+
+      count = 0
+      const res2 = await testApp.request('http://localhost/default/json')
+      expect(count).toBe(1)
+      expect(res2.headers.get('Access-Control-Allow-Origin')).toBe('*')
+
+      count = 0
+      const res3 = await testApp.request('http://localhost/default/raw')
+      expect(count).toBe(1)
+      expect(res3.headers.get('Access-Control-Allow-Origin')).toBe('*')
+
+      count = 0
+      const res4 = await testApp.request('http://localhost/explicit/text', {
+        headers: { Origin: 'http://example.com' },
+      })
+      expect(count).toBe(1)
+      expect(res4.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+      expect(res4.headers.get('Access-Control-Allow-Credentials')).toBe('true')
+      expect(res4.headers.get('Access-Control-Expose-Headers')).toBe('X-Custom')
+      expect(res4.headers.get('Vary')).toBe('Origin')
+
+      count = 0
+      const res5 = await testApp.request('http://localhost/explicit/json', {
+        headers: { Origin: 'http://example.com' },
+      })
+      expect(count).toBe(1)
+      expect(res5.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+      expect(res5.headers.get('Vary')).toBe('Origin')
+    } finally {
+      globalThis.Response = OrigResponse
+    }
+  })
+
+  it('Handles immutable Response headers (Response.redirect and throwing headers.set/append)', async () => {
+    const testApp = new Hono()
+    testApp.use(
+      '*',
+      cors({
+        origin: 'http://example.com',
+        credentials: true,
+        exposeHeaders: ['X-Custom'],
+      })
+    )
+    testApp.get('/redirect', () => Response.redirect('https://example.com/dest', 302))
+    testApp.get('/immutable', () => {
+      const res = new Response('immutable-body')
+      Object.defineProperty(res.headers, 'set', {
+        value: () => {
+          throw new TypeError('Headers are immutable')
+        },
+      })
+      Object.defineProperty(res.headers, 'append', {
+        value: () => {
+          throw new TypeError('Headers are immutable')
+        },
+      })
+      return res
+    })
+
+    const res1 = await testApp.request('http://localhost/redirect', {
+      headers: { Origin: 'http://example.com' },
+    })
+    expect(res1.status).toBe(302)
+    expect(res1.headers.get('Location')).toBe('https://example.com/dest')
+    expect(res1.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+    expect(res1.headers.get('Access-Control-Allow-Credentials')).toBe('true')
+    expect(res1.headers.get('Access-Control-Expose-Headers')).toBe('X-Custom')
+    expect(res1.headers.get('Vary')).toBe('Origin')
+
+    const res2 = await testApp.request('http://localhost/immutable', {
+      headers: { Origin: 'http://example.com' },
+    })
+    expect(res2.status).toBe(200)
+    expect(await res2.text()).toBe('immutable-body')
+    expect(res2.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+    expect(res2.headers.get('Access-Control-Allow-Credentials')).toBe('true')
+    expect(res2.headers.get('Access-Control-Expose-Headers')).toBe('X-Custom')
+    expect(res2.headers.get('Vary')).toBe('Origin')
+
+    // Unmatched origin where Vary append is the first header mutation on an immutable Response
+    const varyOnlyApp = new Hono()
+    varyOnlyApp.use('*', cors({ origin: 'http://example.com' }))
+    varyOnlyApp.get('/redirect', () => Response.redirect('https://example.com/dest', 302))
+    const res3 = await varyOnlyApp.request('http://localhost/redirect', {
+      headers: { Origin: 'http://other.example' },
+    })
+    expect(res3.status).toBe(302)
+    expect(res3.headers.get('Access-Control-Allow-Origin')).toBeNull()
+    expect(res3.headers.get('Vary')).toBe('Origin')
+  })
+
+  it('Applies CORS headers on onError and HTTPException responses', async () => {
+    const testApp = new Hono()
+    testApp.use('*', cors({ origin: 'http://example.com' }))
+    testApp.onError((err, c) => {
+      if (err instanceof HTTPException) {
+        return err.getResponse()
+      }
+      return c.text(`error: ${err.message}`, 500)
+    })
+    testApp.get('/error', () => {
+      throw new Error('boom')
+    })
+    testApp.get('/http-exception', () => {
+      throw new HTTPException(401, { message: 'Unauthorized' })
+    })
+
+    const res1 = await testApp.request('http://localhost/error', {
+      headers: { Origin: 'http://example.com' },
+    })
+    expect(res1.status).toBe(500)
+    expect(res1.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+    expect(res1.headers.get('Vary')).toBe('Origin')
+
+    const res2 = await testApp.request('http://localhost/http-exception', {
+      headers: { Origin: 'http://example.com' },
+    })
+    expect(res2.status).toBe(401)
+    expect(res2.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+    expect(res2.headers.get('Vary')).toBe('Origin')
+  })
+
+  it('Handles handler-provided Vary and Access-Control-Allow-Origin consistently', async () => {
+    const testApp = new Hono()
+    testApp.use('*', cors({ origin: 'http://example.com' }))
+    testApp.get('/with-headers', () => {
+      return new Response('ok', {
+        headers: {
+          Vary: 'Accept-Encoding',
+          'Access-Control-Allow-Origin': 'https://handler.example',
+        },
+      })
+    })
+
+    const res = await testApp.request('http://localhost/with-headers', {
+      headers: { Origin: 'http://example.com' },
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('http://example.com')
+    expect(res.headers.get('Vary')).toBe('Accept-Encoding, Origin')
   })
 })
