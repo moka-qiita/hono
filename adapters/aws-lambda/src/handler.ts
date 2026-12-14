@@ -127,10 +127,14 @@ const getRequestContext = (
 async function* readWebStream(
   reader: ReadableStreamDefaultReader<Uint8Array>
 ): AsyncGenerator<Uint8Array> {
-  let readResult = await reader.read()
-  while (!readResult.done) {
-    yield readResult.value
-    readResult = await reader.read()
+  try {
+    let readResult = await reader.read()
+    while (!readResult.done) {
+      yield readResult.value
+      readResult = await reader.read()
+    }
+  } finally {
+    await reader.cancel()
   }
 }
 
@@ -279,6 +283,8 @@ export const handle = <E extends Env = Env, S extends Schema = {}, BasePath exte
   }
 }
 
+const VALID_HOST_REG_EXP = /^(?:[\w.-]+|\[[0-9a-f:.]+\])(?::\d+)?$/i
+
 export abstract class EventProcessor<E extends LambdaEvent> {
   protected abstract getPath(event: E): string
 
@@ -322,6 +328,9 @@ export abstract class EventProcessor<E extends LambdaEvent> {
   createRequest(event: E): Request {
     const queryString = this.getQueryString(event)
     const domainName = this.getDomainName(event)
+    if (domainName !== undefined && !VALID_HOST_REG_EXP.test(domainName)) {
+      throw new TypeError('Invalid host')
+    }
     const path = this.getPath(event)
     const urlPath = `https://${domainName}${path}`
     const url = queryString ? `${urlPath}?${queryString}` : urlPath
@@ -670,7 +679,11 @@ const isLatticeEventV2 = (event: LambdaEvent): event is LatticeProxyEventV2 => {
  * @returns True if the content type is binary, false otherwise.
  */
 export const defaultIsContentTypeBinary = (contentType: string): boolean => {
-  if (/^application\/vnd\.(?:apple\.installer|mozilla\.xul)\+xml\s*(?:;|$)/i.test(contentType)) {
+  if (
+    /^application\/vnd\.(?:apple\.installer|mozilla\.xul)\+xml\s*(?:;|$)|;\s*charset=(?!"?utf-?8"?\s*(?:;|$))/i.test(
+      contentType
+    )
+  ) {
     return true
   }
 

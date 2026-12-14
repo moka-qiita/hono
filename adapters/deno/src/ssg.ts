@@ -6,7 +6,9 @@ import type { FileSystemModule, ToSSGAdaptorInterface } from 'hono/ssg'
  * `denoFileSystemModule` is an experimental feature.
  * The API might be changed.
  */
-export const denoFileSystemModule: FileSystemModule = {
+export const denoFileSystemModule: FileSystemModule & {
+  realpath?(path: string): Promise<string>
+} = {
   writeFile: async (path, data) => {
     const uint8Data =
       typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data)
@@ -15,6 +17,7 @@ export const denoFileSystemModule: FileSystemModule = {
   mkdir: async (path, options) => {
     return Deno.mkdir(path, { recursive: options?.recursive ?? false })
   },
+  realpath: (path) => Deno.realPath(path),
 }
 
 /**

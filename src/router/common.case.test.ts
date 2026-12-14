@@ -1,5 +1,6 @@
 import type { RunnerTestSuite } from 'vitest'
 import type { ParamIndexMap, Params, Router } from '../router'
+import { UnsupportedPathError } from '../router'
 
 const getSuiteHierarchy = (suite?: RunnerTestSuite) => {
   const res: RunnerTestSuite[] = []
@@ -923,6 +924,26 @@ export const runTest = ({
       })
     })
 
+    describe('Capture multiple directories with a trailing slash', () => {
+      beforeEach(() => {
+        router.add('GET', '/admin/:rest{.+}/', 'rest')
+      })
+
+      it('GET /admin/settings/', () => {
+        const res = match('GET', '/admin/settings/')
+        expect(res).toEqual([{ handler: 'rest', params: { rest: 'settings' } }])
+      })
+
+      it('GET /admin/a/b/', () => {
+        const res = match('GET', '/admin/a/b/')
+        expect(res).toEqual([{ handler: 'rest', params: { rest: 'a/b' } }])
+      })
+
+      it('GET /admin/a/b', () => {
+        expect(match('GET', '/admin/a/b')).toEqual([])
+      })
+    })
+
     describe('Capture regex pattern has trailing wildcard', () => {
       beforeEach(() => {
         router.add('GET', '/:dir{[a-z]+}/*/file.html', 'file.html')
@@ -1658,6 +1679,20 @@ export const runTest = ({
         const res = match('UNKNOWN_METHOD', '/all')
         expect(res.length).toBe(1)
         expect(res[0].handler).toBe('all')
+      })
+    })
+
+    describe('A parameter named __proto__', () => {
+      it.each([
+        '/:__proto__',
+        '/:a/:__proto__',
+        '/:__proto__{[0-9]+}',
+        '/a/:__proto__?',
+        '/:__proto__.json',
+      ])('Should throw UnsupportedPathError for %s', (route) => {
+        expect(() => router.add('GET', route, 'handler')).toThrowError(
+          new UnsupportedPathError(route)
+        )
       })
     })
   })
