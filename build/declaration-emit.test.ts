@@ -54,4 +54,20 @@ describe('published declarations', () => {
     expect(result.stdout + result.stderr).toBe('')
     expect(result.status).toBe(0)
   })
+
+  it('apply the module augmentation of middleware with hono/tiny', { timeout: 30_000 }, () => {
+    const result = compileFixture('preset-augmentation')
+    expect(result.stdout + result.stderr).toBe('')
+    expect(result.status).toBe(0)
+  })
+
+  it(
+    'apply the module augmentation of hono/jwk and hono/jwt with hono/quick',
+    { timeout: 30_000 },
+    () => {
+      const result = compileFixture('preset-jwk-augmentation')
+      expect(result.stdout + result.stderr).toBe('')
+      expect(result.status).toBe(0)
+    }
+  )
 })
