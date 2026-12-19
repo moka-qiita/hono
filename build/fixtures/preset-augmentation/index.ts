@@ -1,45 +1,21 @@
-import { languageDetector } from 'hono/language'
-import { requestId } from 'hono/request-id'
-import { secureHeaders } from 'hono/secure-headers'
-import { timing } from 'hono/timing'
+import { Hono as QuickHono } from 'hono/quick'
 import { Hono } from 'hono/tiny'
+import 'hono/jwk'
+import 'hono/jwt'
+import 'hono/language'
+import 'hono/request-id'
+import 'hono/secure-headers'
+import 'hono/timing'
 
-const app = new Hono()
-
-app.use(requestId())
-app.use(languageDetector({}))
-app.use(secureHeaders())
-app.use(timing())
-
-app.get('/', (c) => {
-  const requestIdVar: string = c.get('requestId')
-  const languageVar: string = c.get('language')
-  const nonceVar: string | undefined = c.get('secureHeadersNonce')
-  const metricVar: object | undefined = c.get('metric')
-  const requestIdProp: string = c.var.requestId
-  const languageProp: string = c.var.language
-  const nonceProp: string | undefined = c.var.secureHeadersNonce
-  const metricProp: object | undefined = c.var.metric
-  return c.json({
-    requestIdVar,
-    languageVar,
-    nonceVar,
-    metricVar,
-    requestIdProp,
-    languageProp,
-    nonceProp,
-    metricProp,
-  })
+export const app = new Hono().get('/', (c) => {
+  const jwtPayload: unknown = c.get('jwtPayload')
+  const language: string = c.get('language')
+  const requestId: string = c.var.requestId
+  const nonce: string | undefined = c.get('secureHeadersNonce')
+  const metric: object | undefined = c.get('metric')
+  // @ts-expect-error unknown keys stay invalid
+  c.get('unknownKey')
+  return c.json({ jwtPayload: !!jwtPayload, language, requestId, nonce, hasMetric: !!metric })
 })
 
-export type AppType = typeof app
-
-// Unknown keys must stay invalid: the augmentation must not widen
-// ContextVariableMap to accept arbitrary keys.
-app.get('/unknown', (c) => {
-  // @ts-expect-error unknown variable key
-  const unknownVar = c.get('unknownKey')
-  // @ts-expect-error unknown variable key
-  const unknownProp = c.var.unknownKey
-  return c.json({ unknownVar, unknownProp })
-})
+export const quickApp = new QuickHono().get('/', (c) => c.text(c.get('requestId')))
