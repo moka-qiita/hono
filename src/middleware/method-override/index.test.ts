@@ -82,6 +82,73 @@ describe('Method Override Middleware', () => {
     })
 
     describe('application/x-www-form-urlencoded', () => {
+      it.each(['tag', 'tag[]'])('Should preserve repeated %s fields', async (field) => {
+        const app = new Hono()
+        app.use('/posts', methodOverride({ app }))
+        app.delete('/posts', async (c) => {
+          const form = await c.req.formData()
+          return c.json({ values: form.getAll(field), methodField: form.get('_method') })
+        })
+        const params = new URLSearchParams([
+          ['_method', 'DELETE'],
+          [field, 'first'],
+          [field, 'second'],
+        ])
+        const res = await app.request('/posts', { method: 'POST', body: params })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ values: ['first', 'second'], methodField: null })
+      })
+
+      it('Should keep the order of the fields', async () => {
+        const app = new Hono()
+        app.use('/posts', methodOverride({ app }))
+        app.delete('/posts', async (c) => c.text(await c.req.text()))
+        const fields = [
+          ['tag', 'a'],
+          ['tag[]', 'x'],
+          ['tag', 'b'],
+          ['tag[]', 'y'],
+        ]
+        const res = await app.request('/posts', {
+          method: 'POST',
+          body: new URLSearchParams([...fields, ['_method', 'DELETE']]),
+        })
+        expect(res.status).toBe(200)
+        expect([...new URLSearchParams(await res.text())]).toEqual(fields)
+      })
+
+      it('Should use the last method field when it is repeated', async () => {
+        const app = new Hono()
+        app.use('/posts', methodOverride({ app }))
+        app.on(['put', 'delete'], '/posts', async (c) =>
+          c.json({ method: c.req.method, body: await c.req.text() })
+        )
+        const res = await app.request('/posts', {
+          method: 'POST',
+          body: new URLSearchParams([
+            ['_method', 'PUT'],
+            ['message', 'Hello'],
+            ['_method', 'DELETE'],
+          ]),
+        })
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ method: 'DELETE', body: 'message=Hello' })
+      })
+
+      it('Should read the field names in the same way as formData()', async () => {
+        const app = new Hono()
+        app.use('/posts', methodOverride({ app }))
+        app.delete('/posts', async (c) => c.json([...(await c.req.formData())]))
+        const createRequest = (body: string) =>
+          new Request('http://localhost/posts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body,
+          })
+        const res = await app.request(createRequest('?a=1&b=2&_method=DELETE'))
+        expect(await res.json()).toEqual([...(await createRequest('?a=1&b=2').formData())])
+      })
+
       it('Should override POST to DELETE', async () => {
         const params = new URLSearchParams()
         params.append('message', 'Hello')
@@ -347,6 +414,41 @@ describe('Method Override Middleware', () => {
       })
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ body: 'message=Hello', contentLength: null })
+    })
+  })
+
+  describe('HEAD and OPTIONS requests', () => {
+    const createApp = (options: { header: string } | { query: string } | object) => {
+      const app = new Hono()
+      app.use('/posts', methodOverride({ app, ...options }))
+      app.on(['GET', 'OPTIONS', 'DELETE'], '/posts', (c) => {
+        c.header('X-Handled-Method', c.req.method)
+        return c.text('ok')
+      })
+      return app
+    }
+
+    it.each(['HEAD', 'OPTIONS'])('Should not override %s request by header', async (method) => {
+      const res = await createApp({ header: 'X-METHOD-OVERRIDE' }).request('/posts', {
+        method,
+        headers: { 'X-METHOD-OVERRIDE': 'DELETE' },
+      })
+      expect(res.headers.get('X-Handled-Method')).toBe(method)
+    })
+
+    it.each(['HEAD', 'OPTIONS'])('Should not override %s request by query', async (method) => {
+      const res = await createApp({ query: '_method' }).request('/posts?_method=DELETE', {
+        method,
+      })
+      expect(res.headers.get('X-Handled-Method')).toBe(method)
+    })
+
+    it('Should not override OPTIONS request by form', async () => {
+      const res = await createApp({}).request('/posts', {
+        method: 'OPTIONS',
+        body: new URLSearchParams({ _method: 'DELETE' }),
+      })
+      expect(res.headers.get('X-Handled-Method')).toBe('OPTIONS')
     })
   })
 })

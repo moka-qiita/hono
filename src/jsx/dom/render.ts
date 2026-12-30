@@ -408,7 +408,7 @@ const findInsertBefore = (node: Node | undefined): SupportedElement | Text | und
   return node?.e
 }
 
-const removeNode = (node: Node): void => {
+const removeNode = (node: Node, removedParent?: Node['e']): void => {
   if (!isNodeString(node)) {
     const stash = node[DOM_STASH]
     if (stash?.[1][STASH_EFFECT]) {
@@ -427,13 +427,15 @@ const removeNode = (node: Node): void => {
     if (node.p === 2) {
       node.vC?.forEach((n) => (n.p = 2))
     }
-    node.vC?.forEach(removeNode)
+    node.vC?.forEach((n) => removeNode(n, node.p ? undefined : node.e || removedParent))
   } else if (node.u) {
     node.u()
     node.u = undefined
   }
   if (!node.p) {
-    node.e?.remove()
+    if (node.e?.parentNode !== removedParent) {
+      node.e?.remove()
+    }
     delete node.e
   }
   if (typeof node.tag === 'function') {
@@ -465,13 +467,26 @@ const findChildNodeIndex = (
   return
 }
 
+const getElement = (n: Node): ChildNode | false | undefined => n.tag !== HONO_PORTAL_ELEMENT && n.e
+
+const findFirstChildIndex = (
+  childNodes: NodeListOf<ChildNode>,
+  next: Node[]
+): number | undefined => {
+  if (childNodes[0] === next.find(getElement)?.e) {
+    return 0
+  }
+  const elements = new Set(next.map(getElement))
+  return findChildNodeIndex(childNodes, (c) => elements.has(c))
+}
+
 const cancelBuild: symbol = Symbol()
 const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean): void => {
   const next: Node[] = []
   const remove: Node[] = []
   const callbacks: EffectData[] = []
   getNextChildren(node, container, next, remove, callbacks)
-  remove.forEach(removeNode)
+  remove.forEach((n) => removeNode(n))
 
   const childNodes = (isNew ? undefined : container.childNodes) as NodeListOf<ChildNode>
   let offset: number
@@ -482,11 +497,11 @@ const applyNodeObject = (node: NodeObject, container: Container, isNew: boolean)
     offset = 0
   } else {
     const nextNode = findInsertBefore(node.nN)
-    const offsetByNextNode = findChildNodeIndex(childNodes, (c) => c === nextNode)
-    const nextElements = new Set<ChildNode | false | undefined>(
-      next.map((n) => n.tag !== HONO_PORTAL_ELEMENT && n.e)
-    )
-    const offsetByFirstChild = findChildNodeIndex(childNodes, (c) => nextElements.has(c))
+    const offsetByNextNode =
+      nextNode?.parentNode === container
+        ? findChildNodeIndex(childNodes, (c) => c === nextNode)
+        : undefined
+    const offsetByFirstChild = findFirstChildIndex(childNodes, next)
     if (
       offsetByNextNode !== undefined &&
       (offsetByFirstChild ?? offsetByNextNode) >= offsetByNextNode
@@ -747,7 +762,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
         }
         vChildren.push(child)
 
-        if (prevNode && !prevNode.s && !child.s) {
+        if (prevNode && (!prevNode.s || prevNode.nN !== child)) {
           for (let p = prevNode; p && !isNodeString(p); p = p.vC?.at(-1) as NodeObject) {
             p.nN = child
           }
@@ -755,7 +770,7 @@ export const build = (context: Context, node: NodeObject, children?: Child[]): v
         prevNode = child
       }
     }
-    if (prevNode && !prevNode.s) {
+    if (prevNode && (!prevNode.s || prevNode.nN !== node.nN)) {
       for (let p = prevNode; p && !isNodeString(p); p = p.vC?.at(-1) as NodeObject) {
         p.nN = node.nN
       }

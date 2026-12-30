@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { setCookie } from 'hono/cookie'
+import { getCookie, setCookie } from 'hono/cookie'
 import type { APIGatewayProxyEventV2, LambdaEvent, LatticeProxyEventV2 } from './handler'
 import {
   getProcessor,
@@ -464,6 +464,32 @@ describe('EventProcessor.createRequest', () => {
     expect(request.headers.get('x-forwarded-for')).toEqual('203.0.113.1, 203.0.113.10')
   })
 
+  it('Should join repeated header values with a comma, and only Cookie with a semicolon, for ALB events', () => {
+    const event: LambdaEvent = {
+      httpMethod: 'GET',
+      path: '/my/path',
+      multiValueHeaders: {
+        host: ['example.test'],
+        accept: ['text/html', 'application/json'],
+        'x-forwarded-for': ['203.0.113.1', '203.0.113.10'],
+        'x-city': ['Paris', '炎'],
+        Cookie: ['a=1', 'b=2'],
+      },
+      body: null,
+      isBase64Encoded: false,
+      requestContext: {
+        elb: { targetGroupArn: 'arn:aws:elasticloadbalancing:...' },
+      },
+    }
+
+    const { headers } = getProcessor(event).createRequest(event)
+
+    expect(headers.get('accept')).toBe('text/html, application/json')
+    expect(headers.get('x-forwarded-for')).toBe('203.0.113.1, 203.0.113.10')
+    expect(headers.get('x-city')).toBe(`Paris, ${encodeURIComponent('炎')}`)
+    expect(headers.get('cookie')).toBe('a=1; b=2')
+  })
+
   describe('non-ASCII header value processing', () => {
     it('Should encode non-ASCII header values with encodeURIComponent', async () => {
       const event: LambdaEvent = {
@@ -494,6 +520,63 @@ describe('EventProcessor.createRequest', () => {
       const xCity = request.headers.get('x-city') ?? ''
       expect(decodeURIComponent(xCity)).toBe('炎')
     })
+
+    const cookie = 'session=abc; city=Køge; name=炎'
+    const albContext = { elb: { targetGroupArn: 'arn:aws:elasticloadbalancing:...' } }
+    const latticeEvent: LatticeProxyEventV2 = {
+      version: '2.0',
+      path: '/my/path',
+      method: 'GET',
+      headers: { host: ['example.test'], cookie: [cookie] },
+      queryStringParameters: {},
+      body: null,
+      isBase64Encoded: false,
+      requestContext: {
+        serviceNetworkArn: '',
+        serviceArn: '',
+        targetGroupArn: '',
+        identity: {},
+        region: 'us-east-1',
+        timeEpoch: '1583348638390123',
+      },
+    }
+
+    it.each<[string, LambdaEvent]>([
+      ['v1 headers', { ...baseV1Event, headers: { Cookie: cookie } }],
+      ['v1 multiValueHeaders', { ...baseV1Event, multiValueHeaders: { Cookie: [cookie] } }],
+      ['v2 headers', { ...baseV2Event, headers: { cookie } }],
+      ['v2 cookies', { ...baseV2Event, cookies: cookie.split('; ') }],
+      [
+        'v2 headers and cookies',
+        { ...baseV2Event, headers: { cookie }, cookies: cookie.split('; ') },
+      ],
+      [
+        'ALB headers',
+        {
+          ...baseV1Event,
+          multiValueHeaders: undefined,
+          headers: { cookie },
+          requestContext: albContext,
+        },
+      ],
+      [
+        'ALB multiValueHeaders',
+        { ...baseV1Event, multiValueHeaders: { cookie: [cookie] }, requestContext: albContext },
+      ],
+      ['Lattice', latticeEvent],
+    ])(
+      'Should keep every cookie readable when one has a non-ASCII value (%s)',
+      async (_, event) => {
+        const app = new Hono().get('*', (c) => c.json(getCookie(c)))
+        const request = new Request(getProcessor(event).createRequest(event), { method: 'GET' })
+
+        expect(await (await app.request(request)).json()).toEqual({
+          session: 'abc',
+          city: 'Køge',
+          name: '炎',
+        })
+      }
+    )
   })
 })
 

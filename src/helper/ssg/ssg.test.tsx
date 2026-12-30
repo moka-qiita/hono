@@ -1,10 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 /** @jsxImportSource ../../jsx */
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from '../../hono'
 import { poweredBy } from '../../middleware/powered-by'
+import type { Env } from '../../types'
 import {
   X_HONO_DISABLE_SSG_HEADER_KEY,
   disableSSG,
@@ -200,6 +201,21 @@ describe('toSSG function', () => {
     expect(fsMock.writeFile).toHaveBeenCalledWith('index.html', expect.any(String))
     expect(fsMock.writeFile).toHaveBeenCalledWith('about/some.txt', expect.any(String))
     expect(fsMock.mkdir).not.toHaveBeenCalledWith('', expect.anything())
+  })
+
+  it.each(['/', '//', '\\'])('Should reject the root directory %s as dir', async (dir) => {
+    const fetchSpy = vi.spyOn(app, 'fetch')
+
+    const result = await toSSG(app, fsMock, { dir })
+
+    expect(result).toStrictEqual({
+      success: false,
+      files: [],
+      error: new Error('The root directory cannot be used as the output directory'),
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(fsMock.mkdir).not.toHaveBeenCalled()
+    expect(fsMock.writeFile).not.toHaveBeenCalled()
   })
 
   it('Should reject absolute Windows paths when dir is the current directory', async () => {
@@ -793,6 +809,7 @@ describe('saveContentToFile with symlinks', () => {
     writeFile: (path, data) => writeFile(path, data),
     mkdir: (path, options) => mkdir(path, options),
     realpath: (path) => realpath(path),
+    lstat: (path) => lstat(path),
   }
 
   beforeEach(async () => {
@@ -816,6 +833,45 @@ describe('saveContentToFile with symlinks', () => {
       )
     ).rejects.toThrow('Path traversal detected')
     await expect(readFile(join(root, 'outside', 'pwned.html'), 'utf-8')).rejects.toThrow()
+  })
+
+  it('should reject writing through a file symlink that points outside outDir', async () => {
+    await writeFile(join(root, 'outside', 'secret.txt'), 'secret')
+    await symlink(join(root, 'outside', 'secret.txt'), join(root, 'out', 'page.html'))
+
+    await expect(
+      saveContentToFile(
+        Promise.resolve({ routePath: '/page', content: 'owned', mimeType: 'text/html' }),
+        nodeFs,
+        join(root, 'out')
+      )
+    ).rejects.toThrow('Path traversal detected')
+    expect(await readFile(join(root, 'outside', 'secret.txt'), 'utf-8')).toBe('secret')
+  })
+
+  it('should reject writing through a broken file symlink', async () => {
+    await symlink(join(root, 'outside', 'new.txt'), join(root, 'out', 'page.html'))
+
+    await expect(
+      saveContentToFile(
+        Promise.resolve({ routePath: '/page', content: 'owned', mimeType: 'text/html' }),
+        nodeFs,
+        join(root, 'out')
+      )
+    ).rejects.toThrow()
+    await expect(readFile(join(root, 'outside', 'new.txt'), 'utf-8')).rejects.toThrow()
+  })
+
+  it('should allow a file symlink that points inside outDir', async () => {
+    await writeFile(join(root, 'out', 'target.html'), 'old')
+    await symlink(join(root, 'out', 'target.html'), join(root, 'out', 'page.html'))
+
+    await saveContentToFile(
+      Promise.resolve({ routePath: '/page', content: 'ok', mimeType: 'text/html' }),
+      nodeFs,
+      join(root, 'out')
+    )
+    expect(await readFile(join(root, 'out', 'target.html'), 'utf-8')).toBe('ok')
   })
 
   it('should allow a symlinked outDir and a symlink inside outDir', async () => {
@@ -1259,5 +1315,106 @@ describe('ssgParams', () => {
     expect(log).toHaveBeenCalledWith('shop1')
     expect(fsMock.writeFile).toHaveBeenCalledTimes(1)
     expect(fsMock.writeFile).toHaveBeenCalledWith('static/shops/shop1.html', 'shop1')
+  })
+  describe('with a regexp param', () => {
+    const generate = async <E extends Env>(app: Hono<E>) => {
+      const written: Record<string, unknown> = {}
+      const result = await toSSG(app, {
+        writeFile: async (path, data) => {
+          written[path] = data
+        },
+        mkdir: async () => {},
+      })
+      expect(result.error).toBeUndefined()
+      return written
+    }
+
+    it.each([
+      ['/posts/:id{[0-9]+}', { id: '1' }, 'static/posts/1.txt'],
+      ['/posts/:file{.+\\.md}', { file: 'a.md' }, 'static/posts/a.md.txt'],
+      ['/posts/:year{[0-9]{4}}', { year: '2026' }, 'static/posts/2026.txt'],
+      ['/posts/:id{[0-9]+}?', { id: '1' }, 'static/posts/1.txt'],
+      [
+        '/posts/:year{[0-9]{4}}/:slug{[a-z]+}',
+        { year: '2026', slug: 'a' },
+        'static/posts/2026/a.txt',
+      ],
+      ['/posts/:path{[a-z]+/[a-z]+}', { path: 'a/b' }, 'static/posts/a/b.txt'],
+      ['/:path{.+}', { path: 'a/b' }, 'static/a/b.txt'],
+    ])('should generate a file for %s', async (path, param, file) => {
+      const app = new Hono()
+      app.get(path, ssgParams([param]), (c) => c.text('page'))
+
+      expect(await generate(app)).toEqual({ [file]: 'page' })
+    })
+
+    it('should run earlier middleware before the callback', async () => {
+      type Env = { Variables: { ids: string[] } }
+      const app = new Hono<Env>()
+      app.use(async (c, next) => {
+        c.set('ids', isSSGContext(c) ? ['1', '2'] : [])
+        await next()
+      })
+      app.get(
+        '/posts/:id{[0-9]+}',
+        ssgParams<Env>((c) => c.get('ids').map((id) => ({ id }))),
+        (c) => c.text(c.req.param('id'))
+      )
+
+      expect(await generate(app)).toEqual({ 'static/posts/1.txt': '1', 'static/posts/2.txt': '2' })
+    })
+
+    it('should not call the callback when a middleware blocks the route', async () => {
+      const app = new Hono()
+      const callback = vi.fn(() => [{ id: '1' }])
+      app.use('/posts/*', disableSSG())
+      app.get('/posts/:id{[0-9]+}', ssgParams(callback), (c) => c.text('post'))
+
+      expect(await generate(app)).toEqual({})
+      expect(callback).not.toHaveBeenCalled()
+    })
+
+    it('should separate routes that differ only by the regexp', async () => {
+      const app = new Hono()
+      app.get('/posts/:id{[0-9]+}', ssgParams([{ id: '1' }]), (c) => c.text('number'))
+      app.get('/posts/:id{[a-z]+}', ssgParams([{ id: 'a' }]), (c) => c.text('letter'))
+
+      expect(await generate(app)).toEqual({
+        'static/posts/1.txt': 'number',
+        'static/posts/a.txt': 'letter',
+      })
+    })
+
+    it('should work with basePath() and route()', async () => {
+      const posts = new Hono()
+      posts.get('/:id{[0-9]+}', ssgParams([{ id: '1' }]), (c) => c.text(c.req.param('id')))
+      const app = new Hono().basePath('/api')
+      app.route('/posts', posts)
+
+      expect(await generate(app)).toEqual({ 'static/api/posts/1.txt': '1' })
+    })
+
+    it('should skip a route without ssgParams', async () => {
+      const app = new Hono()
+      app.get('/posts/:id{[0-9]+}', (c) => c.text(c.req.param('id')))
+
+      expect(await generate(app)).toEqual({})
+    })
+
+    it('should call onError when the callback throws', async () => {
+      const app = new Hono()
+      const onError = vi.fn((_, c) => c.text('error', 500))
+      app.onError(onError)
+      app.get(
+        '/posts/:id{[0-9]+}',
+        ssgParams(() => {
+          throw new Error('failed')
+        }),
+        (c) => c.text('post')
+      )
+
+      expect(await generate(app)).toEqual({})
+      expect(onError).toHaveBeenCalledTimes(1)
+    })
   })
 })

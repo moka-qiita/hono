@@ -142,6 +142,28 @@ d.replaceWith(c.content)
     expect(contentEvaluatedCount).toEqual(1)
   })
 
+  it('Suspense escapes scriptNonce', async () => {
+    const Content = () =>
+      new Promise<HtmlEscapedString>((resolve) => setTimeout(() => resolve(<h1>Hello</h1>), 10))
+
+    const stream = renderToReadableStream(
+      <StreamingContext value={{ scriptNonce: '"><script>x</script>' }}>
+        <Suspense fallback={<p>Loading...</p>}>
+          <Content />
+        </Suspense>
+      </StreamingContext>
+    )
+
+    let html = ''
+    const textDecoder = new TextDecoder()
+    for await (const chunk of stream as any) {
+      html += textDecoder.decode(chunk)
+    }
+
+    expect(html).toContain('<script nonce="&quot;&gt;&lt;script&gt;x&lt;/script&gt;">')
+    expect(html).not.toContain('<script>x</script>')
+  })
+
   it('Suspense with StreamingContext', async () => {
     let contentEvaluatedCount = 0
     const Content = () => {
@@ -1022,6 +1044,29 @@ d.replaceWith(c.content)
       expect(replacementResult(`<html><body>${chunks.join('')}</body></html>`)).toEqual(
         '<h1>Hello from use()</h1>'
       )
+    })
+
+    it('render an async child after use() resolves', async () => {
+      const promise = Promise.resolve('Hello')
+      const Comments = async () => <p>comments</p>
+      const Content = () => (
+        <article>
+          <h1>{use(promise)}</h1>
+          <Comments />
+        </article>
+      )
+
+      const str = await resolveCallback(
+        await (
+          <Suspense fallback={<p>Loading...</p>}>
+            <Content />
+          </Suspense>
+        ).toString(),
+        HtmlEscapedCallbackPhase.Stream,
+        false,
+        {}
+      )
+      expect(str).toEqual('<article><h1>Hello</h1><p>comments</p></article>')
     })
   })
 
